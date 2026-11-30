@@ -571,7 +571,7 @@ REG_CIRCUIT1_LIMITS: Final[list[RegisterDef]] = [
     # outdoor source to Modbus makes the ECL depend on someone writing 4400.
     RegisterDef(
         key="outdoor_temperature_source",
-        name="Outdoor temperature source",
+        name="Outdoor temperature source (FW 01.08+)",
         address=4398,
         reg_type=RegisterType.INT16,
         signed=False,

@@ -17,6 +17,7 @@ from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -35,7 +36,7 @@ def _entry_store(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
     return store
 
 
-class ModbusWriteError(Exception):
+class ModbusWriteError(HomeAssistantError):
     """Raised when a Modbus write fails."""
 
 
@@ -75,16 +76,6 @@ class EclModbusRegisterSelect(CoordinatorEntity, SelectEntity):
         }
 
     @property
-    def available(self) -> bool:
-        """Unavailable (not unknown) when the last read of this register failed."""
-        data = self.coordinator.data
-        return (
-            super().available
-            and data is not None
-            and data.get(self._reg.key) is not None
-        )
-
-    @property
     def current_option(self) -> str | None:
         """Return current option label from coordinator cache."""
         if not self.coordinator.data:
@@ -111,12 +102,9 @@ class EclModbusRegisterSelect(CoordinatorEntity, SelectEntity):
 
         code = int(self._reverse_map[option])
 
-        # Skip writes that would not change anything (non-volatile memory).
-        if option == self.current_option:
-            _LOGGER.debug("ECL Modbus: %s already %s, not writing", self._reg.key, option)
+        written = await self.hass.async_add_executor_job(self._write_register_value, code)
+        if not written:
             return
-
-        await self.hass.async_add_executor_job(self._write_register_value, code)
 
         # Update coordinator cache immediately (store RAW like reader does)
         if self.coordinator.data is not None:
@@ -126,22 +114,28 @@ class EclModbusRegisterSelect(CoordinatorEntity, SelectEntity):
         # Read back what the ECL actually stored.
         await self.coordinator.async_request_refresh()
 
-    def _write_register_value(self, code: int) -> None:
-        """Blocking Modbus write (runs in executor), through the hub's lock."""
+    def _write_register_value(self, code: int) -> bool:
+        """Blocking write (runs in executor). Returns False if nothing was written.
+
+        Reads the register from the ECL first, under the hub lock, and skips
+        the write only when the device already holds the value.
+        """
         try:
-            self._hub.write_int16(self._reg.address, int(code))
+            with self._hub._lock:  # noqa: SLF001 - same RLock as reads/writes
+                current = self._hub.read_value(self._reg)
+                if current is not None and int(current) == int(code):
+                    _LOGGER.debug(
+                        "ECL Modbus: %s already %s, not writing", self._reg.key, code
+                    )
+                    return False
+                self._hub.write_int16(self._reg.address, int(code))
+                return True
         except Exception as exc:  # noqa: BLE001
-            _LOGGER.error(
-                "ECL Modbus: write failed for %s (addr=%s): %s",
-                self._reg.key,
-                self._reg.address,
-                exc,
-            )
-            try:
-                self._hub.close()
-            except Exception:  # noqa: BLE001
-                pass
-            raise ModbusWriteError(str(exc)) from exc
+            self._hub.close()  # force reconnect next time
+            raise ModbusWriteError(
+                f"ECL Modbus: write failed for {self._reg.key} "
+                f"(addr={self._reg.address}): {exc}"
+            ) from exc
 
 
 async def async_setup_entry(

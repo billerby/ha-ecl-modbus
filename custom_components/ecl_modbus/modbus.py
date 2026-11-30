@@ -55,7 +55,7 @@ class EclModbusHub:
         self._tcp_port = tcp_port
 
         self._client: ModbusSerialClient | ModbusTcpClient | None = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # close() may run inside a locked read/write
 
     def _ensure_client(self) -> None:
         """Create/connect the underlying Modbus client if needed."""
@@ -113,12 +113,13 @@ class EclModbusHub:
             raise ModbusIOException(f"Could not connect to {self._port}")
 
     def close(self) -> None:
-        if self._client is not None:
-            try:
-                self._client.close()
-            except Exception:  # noqa: BLE001
-                pass
-        self._client = None
+        with self._lock:
+            if self._client is not None:
+                try:
+                    self._client.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._client = None
 
     def _read_registers(self, reg_address_manual: int, count: int) -> list[int] | None:
         """Read holding registers (manual addresses are 1-based in Danfoss docs)."""
@@ -201,8 +202,22 @@ class EclModbusHub:
         raw_bytes = bytearray()
         for reg in regs:
             raw_bytes.extend(reg.to_bytes(2, byteorder="big"))
-        text = raw_bytes.decode("ascii", errors="ignore").strip("\x00").strip()
-        return text or None
+        # An empty string is a successful read; None means the read failed.
+        return raw_bytes.decode("ascii", errors="ignore").strip("\x00").strip()
+
+    def read_value(self, reg: RegisterDef) -> Any:
+        """Read and decode one register as described by its RegisterDef (raw, unscaled)."""
+        if reg.reg_type == RegisterType.FLOAT:
+            return self.read_float(reg.address)
+        if reg.reg_type == RegisterType.INT16:
+            return self.read_int16(reg.address, signed=reg.signed)
+        if reg.reg_type == RegisterType.UINT32:
+            return self.read_uint32(reg.address)
+        if reg.reg_type == RegisterType.STRING16:
+            return self.read_string(reg.address, reg_count=8)
+        if reg.reg_type == RegisterType.STRING32:
+            return self.read_string(reg.address, reg_count=16)
+        return None
 
     # -----------------
     # Write operations
@@ -298,21 +313,7 @@ class EclModbusCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         def _read_all() -> dict[str, Any]:
-            data: dict[str, Any] = {}
-            for reg in self.registers:
-                if reg.reg_type == RegisterType.FLOAT:
-                    data[reg.key] = self.hub.read_float(reg.address)
-                elif reg.reg_type == RegisterType.INT16:
-                    data[reg.key] = self.hub.read_int16(reg.address, signed=reg.signed)
-                elif reg.reg_type == RegisterType.UINT32:
-                    data[reg.key] = self.hub.read_uint32(reg.address)
-                elif reg.reg_type == RegisterType.STRING16:
-                    data[reg.key] = self.hub.read_string(reg.address, reg_count=8)
-                elif reg.reg_type == RegisterType.STRING32:
-                    data[reg.key] = self.hub.read_string(reg.address, reg_count=16)
-                else:
-                    data[reg.key] = None
-            return data
+            return {reg.key: self.hub.read_value(reg) for reg in self.registers}
 
         try:
             return await self.hass.async_add_executor_job(_read_all)
