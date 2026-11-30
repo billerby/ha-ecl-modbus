@@ -17,11 +17,12 @@ from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, DEFAULT_NAME
-from .registers import RegisterDef, RegisterType
+from .registers import RegisterDef
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ def _entry_store(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
     return store
 
 
-class ModbusWriteError(Exception):
+class ModbusWriteError(HomeAssistantError):
     """Raised when a Modbus write fails."""
 
 
@@ -101,55 +102,40 @@ class EclModbusRegisterSelect(CoordinatorEntity, SelectEntity):
 
         code = int(self._reverse_map[option])
 
-        await self.hass.async_add_executor_job(self._write_register_value, code)
+        written = await self.hass.async_add_executor_job(self._write_register_value, code)
+        if not written:
+            return
 
         # Update coordinator cache immediately (store RAW like reader does)
         if self.coordinator.data is not None:
             self.coordinator.data[self._reg.key] = code
 
         self.async_write_ha_state()
-        # Optional validation refresh:
-        # await self.coordinator.async_request_refresh()
+        # Read back what the ECL actually stored.
+        await self.coordinator.async_request_refresh()
 
-    def _write_register_value(self, code: int) -> None:
-        """Blocking Modbus write (runs in executor)."""
-        pdu_address = self._reg.address - 1
+    def _write_register_value(self, code: int) -> bool:
+        """Blocking write (runs in executor). Returns False if nothing was written.
 
-        # Ensure hub has a connected client
-        self._hub._ensure_client()  # noqa: SLF001
-
+        Reads the register from the ECL first, under the hub lock, and skips
+        the write only when the device already holds the value.
+        """
         try:
-            # Token registers are typically one 16-bit value
-            # Use write_register for INT16/UINT16 style registers
-            if self._reg.reg_type not in (RegisterType.INT16,):
-                # If you later add RegisterType.UINT16, include it here.
-                _LOGGER.warning(
-                    "ECL Modbus: select write on non-INT16 reg_type (%s) for %s",
-                    self._reg.reg_type,
-                    self._reg.key,
-                )
-
-            result = self._hub._client.write_register(  # noqa: SLF001
-                address=pdu_address,
-                value=int(code) & 0xFFFF,
-                device_id=self._hub._slave_id,  # noqa: SLF001
-            )
-
-            if not result or getattr(result, "isError", lambda: True)():
-                raise ModbusWriteError(f"Modbus write failed: {result}")
-
+            with self._hub._lock:  # noqa: SLF001 - same RLock as reads/writes
+                current = self._hub.read_value(self._reg)
+                if current is not None and int(current) == int(code):
+                    _LOGGER.debug(
+                        "ECL Modbus: %s already %s, not writing", self._reg.key, code
+                    )
+                    return False
+                self._hub.write_int16(self._reg.address, int(code))
+                return True
         except Exception as exc:  # noqa: BLE001
-            _LOGGER.error(
-                "ECL Modbus: write failed for %s (addr=%s): %s",
-                self._reg.key,
-                self._reg.address,
-                exc,
-            )
-            try:
-                self._hub.close()
-            except Exception:  # noqa: BLE001
-                pass
-            raise
+            self._hub.close()  # force reconnect next time
+            raise ModbusWriteError(
+                f"ECL Modbus: write failed for {self._reg.key} "
+                f"(addr={self._reg.address}): {exc}"
+            ) from exc
 
 
 async def async_setup_entry(

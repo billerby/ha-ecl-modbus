@@ -87,6 +87,8 @@ No YAML required.
 - One shared coordinator polls enabled registers
 - Automatic reconnect on communication errors
 - Groups all sensors under a single device in Home Assistant
+- A write is skipped when the ECL already holds the value (read from the device just before writing; the ECL keeps settings in non-volatile memory)
+- Sensors become `unavailable` when their register could not be read, so automations can react to a lost connection. Number and select entities stay available so writes always go through
 
 ---
 

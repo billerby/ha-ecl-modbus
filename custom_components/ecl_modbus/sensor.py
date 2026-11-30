@@ -63,6 +63,16 @@ class EclModbusRegisterSensor(CoordinatorEntity, SensorEntity):
         }
 
     @property
+    def available(self) -> bool:
+        """Unavailable (not unknown) when the last read of this register failed."""
+        data = self.coordinator.data
+        return (
+            super().available
+            and data is not None
+            and data.get(self._reg.key) is not None
+        )
+
+    @property
     def native_value(self) -> Any:
         data = self.coordinator.data
         if data is None:

@@ -17,6 +17,7 @@ from homeassistant.components.number import NumberEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -143,8 +144,12 @@ class EclModbusRegisterNumber(CoordinatorEntity, NumberEntity):
         scale = float(getattr(self._reg, "scale", 1.0) or 1.0)
         raw_to_write = value / scale if scale != 0 else value
 
-        # Blocking write in executor
-        await self.hass.async_add_executor_job(self._write_register_value, raw_to_write)
+        # Blocking write in executor (skipped if the ECL already holds the value)
+        written = await self.hass.async_add_executor_job(
+            self._write_register_value, raw_to_write
+        )
+        if not written:
+            return
 
         # Update coordinator cache immediately if possible
         if self.coordinator.data is None:
@@ -158,31 +163,37 @@ class EclModbusRegisterNumber(CoordinatorEntity, NumberEntity):
         # If RS485 gets noisy, you can comment this out.
         await self.coordinator.async_request_refresh()
 
-    def _write_register_value(self, raw_value: float) -> None:
-        """Blocking write (runs in executor)."""
+    def _write_register_value(self, raw_value: float) -> bool:
+        """Blocking write (runs in executor). Returns False if nothing was written.
+
+        The current value is read from the ECL first, under the hub lock, so a
+        write is only skipped when the device itself already holds the value
+        (the ECL keeps settings in non-volatile memory). A failed read never
+        blocks the write.
+        """
         try:
-            if self._reg.reg_type == RegisterType.FLOAT:
-                self._hub.write_float(self._reg.address, float(raw_value))
-            elif self._reg.reg_type == RegisterType.INT16:
-                self._hub.write_int16(self._reg.address, int(round(raw_value)))
-            elif self._reg.reg_type == RegisterType.UINT32:
-                # UINT32 is written as 2x16-bit registers (big-endian) in modbus.py hub
-                self._hub.write_uint32(self._reg.address, int(round(raw_value)))
-            else:
-                raise ValueError(f"Unsupported writable type: {self._reg.reg_type}")
+            with self._hub._lock:  # noqa: SLF001 - same RLock as reads/writes
+                current = self._hub.read_value(self._reg)
+                if current is not None and abs(float(current) - float(raw_value)) < 1e-4:
+                    _LOGGER.debug(
+                        "ECL Modbus: %s already %s, not writing", self._reg.key, raw_value
+                    )
+                    return False
+                if self._reg.reg_type == RegisterType.FLOAT:
+                    self._hub.write_float(self._reg.address, float(raw_value))
+                elif self._reg.reg_type == RegisterType.INT16:
+                    self._hub.write_int16(self._reg.address, int(round(raw_value)))
+                elif self._reg.reg_type == RegisterType.UINT32:
+                    self._hub.write_uint32(self._reg.address, int(round(raw_value)))
+                else:
+                    raise ValueError(f"Unsupported writable type: {self._reg.reg_type}")
+                return True
         except Exception as exc:  # noqa: BLE001
-            _LOGGER.error(
-                "ECL Modbus: write failed for %s (addr=%s): %s",
-                self._reg.key,
-                self._reg.address,
-                exc,
-            )
-            # Force reconnect next time
-            try:
-                self._hub.close()
-            except Exception:  # noqa: BLE001
-                pass
-            raise
+            self._hub.close()  # force reconnect next time
+            raise HomeAssistantError(
+                f"ECL Modbus: write failed for {self._reg.key} "
+                f"(addr={self._reg.address}): {exc}"
+            ) from exc
 
 
 async def async_setup_entry(
