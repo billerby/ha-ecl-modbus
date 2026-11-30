@@ -21,7 +21,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, DEFAULT_NAME
-from .registers import RegisterDef, RegisterType
+from .registers import RegisterDef
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,6 +75,16 @@ class EclModbusRegisterSelect(CoordinatorEntity, SelectEntity):
         }
 
     @property
+    def available(self) -> bool:
+        """Unavailable (not unknown) when the last read of this register failed."""
+        data = self.coordinator.data
+        return (
+            super().available
+            and data is not None
+            and data.get(self._reg.key) is not None
+        )
+
+    @property
     def current_option(self) -> str | None:
         """Return current option label from coordinator cache."""
         if not self.coordinator.data:
@@ -101,6 +111,11 @@ class EclModbusRegisterSelect(CoordinatorEntity, SelectEntity):
 
         code = int(self._reverse_map[option])
 
+        # Skip writes that would not change anything (non-volatile memory).
+        if option == self.current_option:
+            _LOGGER.debug("ECL Modbus: %s already %s, not writing", self._reg.key, option)
+            return
+
         await self.hass.async_add_executor_job(self._write_register_value, code)
 
         # Update coordinator cache immediately (store RAW like reader does)
@@ -108,36 +123,13 @@ class EclModbusRegisterSelect(CoordinatorEntity, SelectEntity):
             self.coordinator.data[self._reg.key] = code
 
         self.async_write_ha_state()
-        # Optional validation refresh:
-        # await self.coordinator.async_request_refresh()
+        # Read back what the ECL actually stored.
+        await self.coordinator.async_request_refresh()
 
     def _write_register_value(self, code: int) -> None:
-        """Blocking Modbus write (runs in executor)."""
-        pdu_address = self._reg.address - 1
-
-        # Ensure hub has a connected client
-        self._hub._ensure_client()  # noqa: SLF001
-
+        """Blocking Modbus write (runs in executor), through the hub's lock."""
         try:
-            # Token registers are typically one 16-bit value
-            # Use write_register for INT16/UINT16 style registers
-            if self._reg.reg_type not in (RegisterType.INT16,):
-                # If you later add RegisterType.UINT16, include it here.
-                _LOGGER.warning(
-                    "ECL Modbus: select write on non-INT16 reg_type (%s) for %s",
-                    self._reg.reg_type,
-                    self._reg.key,
-                )
-
-            result = self._hub._client.write_register(  # noqa: SLF001
-                address=pdu_address,
-                value=int(code) & 0xFFFF,
-                device_id=self._hub._slave_id,  # noqa: SLF001
-            )
-
-            if not result or getattr(result, "isError", lambda: True)():
-                raise ModbusWriteError(f"Modbus write failed: {result}")
-
+            self._hub.write_int16(self._reg.address, int(code))
         except Exception as exc:  # noqa: BLE001
             _LOGGER.error(
                 "ECL Modbus: write failed for %s (addr=%s): %s",
@@ -149,7 +141,7 @@ class EclModbusRegisterSelect(CoordinatorEntity, SelectEntity):
                 self._hub.close()
             except Exception:  # noqa: BLE001
                 pass
-            raise
+            raise ModbusWriteError(str(exc)) from exc
 
 
 async def async_setup_entry(

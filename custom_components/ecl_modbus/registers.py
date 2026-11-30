@@ -434,6 +434,34 @@ REG_COMFORT_SAVING_BOOST: Final[list[RegisterDef]] = [
         icon="mdi:home-thermometer-outline",
     ),
 
+    # DK: Rumtemperatur komfort/spare (absolut)
+    RegisterDef(
+        key="heat_room_comfort_reference",
+        name="Heat room comfort reference",
+        address=21216,
+        reg_type=RegisterType.FLOAT,
+        unit="°C",
+        device_class="temperature",
+        writable=True,
+        min_value=5.0,
+        max_value=40.0,
+        step=0.5,
+        icon="mdi:home-thermometer",
+    ),
+    RegisterDef(
+        key="heat_room_saving_reference",
+        name="Heat room saving reference",
+        address=21218,
+        reg_type=RegisterType.FLOAT,
+        unit="°C",
+        device_class="temperature",
+        writable=True,
+        min_value=5.0,
+        max_value=40.0,
+        step=0.5,
+        icon="mdi:home-thermometer-outline",
+    ),
+
     # Boost
     RegisterDef(
         key="boost_active",
@@ -485,6 +513,75 @@ REG_COMFORT_SAVING_BOOST: Final[list[RegisterDef]] = [
 
 
 # -----------------------------------------------------------------------------
+# Circuit 1 – Summer cut-out, room limiter, alarms, outdoor source
+# -----------------------------------------------------------------------------
+REG_CIRCUIT1_LIMITS: Final[list[RegisterDef]] = [
+    RegisterDef(
+        key="heat_summer_cut_out_temperature",
+        name="Heat summer cut-out temperature",
+        address=21208,
+        reg_type=RegisterType.FLOAT,
+        unit="°C",
+        device_class="temperature",
+        writable=True,
+        min_value=0.0,
+        max_value=50.0,
+        step=0.5,
+        icon="mdi:weather-sunny-off",
+    ),
+    RegisterDef(
+        key="summer_cut_out_enable",
+        name="Summer cut-out enable",
+        address=21603,
+        reg_type=RegisterType.INT16,
+        signed=False,
+        writable=True,
+        value_map={0: "Disabled", 1: "Enabled"},
+        icon="mdi:weather-sunny-off",
+    ),
+    RegisterDef(
+        key="room_limiter_enable",
+        name="Room limiter enable",
+        address=21600,
+        reg_type=RegisterType.INT16,
+        signed=False,
+        writable=True,
+        value_map={0: "Disabled", 1: "Enabled"},
+        icon="mdi:home-thermometer",
+    ),
+    RegisterDef(
+        key="heat_alarm_sensor_missing",
+        name="Heat alarm sensor missing",
+        address=21300,
+        reg_type=RegisterType.INT16,
+        signed=False,
+        value_map={0: "OK", 1: "Alarm"},
+        icon="mdi:alert",
+    ),
+    RegisterDef(
+        key="heat_alarm_reference_not_reached",
+        name="Heat alarm reference not reached",
+        address=21301,
+        reg_type=RegisterType.INT16,
+        signed=False,
+        value_map={0: "OK", 1: "Alarm"},
+        icon="mdi:alert",
+    ),
+    # System register (FW >= 01.08.00). Read-only here on purpose: switching the
+    # outdoor source to Modbus makes the ECL depend on someone writing 4400.
+    RegisterDef(
+        key="outdoor_temperature_source",
+        name="Outdoor temperature source",
+        address=4398,
+        reg_type=RegisterType.INT16,
+        signed=False,
+        value_map={0: "Physical sensor", 1: "Modbus"},
+        icon="mdi:thermometer-lines",
+    ),
+]
+
+
+# -----------------------------------------------------------------------------
 # Single list of all registers we *can* expose.
 # The integration can later decide which ones to enable via options.
 # -----------------------------------------------------------------------------
@@ -496,6 +593,7 @@ ALL_REGISTERS: Final[list[RegisterDef]] = [
     *REG_CIRCUIT1_SUPPLY,
     *REG_CIRCUIT1_PID_TUNING,
     *REG_COMFORT_SAVING_BOOST,
+    *REG_CIRCUIT1_LIMITS,
 ]
 
 

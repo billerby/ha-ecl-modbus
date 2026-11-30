@@ -94,6 +94,16 @@ class EclModbusRegisterNumber(CoordinatorEntity, NumberEntity):
         }
 
     @property
+    def available(self) -> bool:
+        """Unavailable (not unknown) when the last read of this register failed."""
+        data = self.coordinator.data
+        return (
+            super().available
+            and data is not None
+            and data.get(self._reg.key) is not None
+        )
+
+    @property
     def native_value(self) -> float | None:
         if not self.coordinator.data:
             return None
@@ -138,6 +148,15 @@ class EclModbusRegisterNumber(CoordinatorEntity, NumberEntity):
             float(min_v) if min_v is not None else None,
             float(max_v) if max_v is not None else None,
         )
+
+        # Skip writes that would not change anything: the ECL stores settings
+        # in non-volatile memory, so automations should not wear it out.
+        current = self.native_value
+        if current is not None and abs(float(current) - value) < 1e-6:
+            _LOGGER.debug(
+                "ECL Modbus: %s already %s, not writing", self._reg.key, value
+            )
+            return
 
         # Undo scaling for raw write
         scale = float(getattr(self._reg, "scale", 1.0) or 1.0)
